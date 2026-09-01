@@ -23,16 +23,25 @@ nacht_file = "../Nematostella_nacht_unique.bed"
 # DEG 筛选标准
 # ============================================================
 
-PADJ_CUTOFF = 0.1
-LOG2FC_CUTOFF = 0
+PADJ_CUTOFF = 0.05
+LOG2FC_CUTOFF = 1
 
 
 # ============================================================
-# iTOL 星号设置
+# iTOL 符号设置
 # ============================================================
 
-STAR_SIZE = 20
+SYMBOL_SIZE = 20
 EXTERNAL_POSITION = -1
+
+# iTOL DATASET_SYMBOL:
+# 3 = star
+# 4 = right triangle
+UP_SYMBOL = 3
+DOWN_SYMBOL = 4
+
+UP_COLOR = "#E76F51"      # red
+DOWN_COLOR = "#457B9D"    # blue
 
 
 # ============================================================
@@ -95,11 +104,6 @@ nacht_df["end"] = pd.to_numeric(
 
 # ============================================================
 # 3. 提取 XP
-#
-# 例如：
-# GCF_932526225.1_XP_032226292.2
-# ->
-# XP_032226292.2
 # ============================================================
 
 def extract_xp(seq_id):
@@ -119,14 +123,6 @@ nacht_df["xp"] = nacht_df["raw_id"].apply(extract_xp)
 
 # ============================================================
 # 4. 构造树 leaf ID
-#
-# BED:
-# GCF_932526225.1_XP_032226292.2    335    579
-#
-# Tree:
-# GCF_932526225.1_XP_032226292.2_336-579
-#
-# start + 1
 # ============================================================
 
 nacht_df["tree_id"] = (
@@ -151,11 +147,6 @@ nacht_loc_df = nacht_df.merge(
 
 # ============================================================
 # 6. 读取并筛选 DEG
-#
-# 筛选标准：
-# padj < PADJ_CUTOFF
-# 且
-# abs(log2FoldChange) >= LOG2FC_CUTOFF
 # ============================================================
 
 def read_deg_file(
@@ -165,7 +156,6 @@ def read_deg_file(
 ):
     deg = pd.read_csv(filename)
 
-    # 第一列是 LOC
     first_col = deg.columns[0]
 
     deg = deg.rename(
@@ -230,9 +220,6 @@ def map_deg_to_tree(deg_df, dataset_name):
         how="inner"
     )
 
-    # 一个 LOC 可能对应多个 XP；
-    # 一个 XP 也可能有多个 NACHT domain。
-    # 因此每个 tree_id 都保留。
     mapped = mapped.drop_duplicates(
         subset=["tree_id"]
     )
@@ -356,20 +343,23 @@ write_summary(
 # DATA:
 # ID    SYMBOL    SIZE    COLOR    FILL    POSITION
 #
-# SYMBOL = 3     五角星
-# SIZE = STAR_SIZE
-# FILL = 1       实心
-# POSITION = -1  树外第一圈
+# log2FoldChange > 0:
+#   SYMBOL = 3     star
+#   COLOR  = red
 #
-# 只有满足 DEG 筛选条件的叶节点才写入。
+# log2FoldChange < 0:
+#   SYMBOL = 4     right triangle
+#   COLOR  = blue
+#
+# log2FoldChange == 0:
+#   不输出
 # ============================================================
 
-def write_itol_stars(
+def write_itol_deg_symbols(
     mapped_df,
     output_file,
     dataset_label,
-    color,
-    star_size=STAR_SIZE,
+    symbol_size=SYMBOL_SIZE,
     external_position=EXTERNAL_POSITION
 ):
     with open(
@@ -382,19 +372,56 @@ def write_itol_stars(
         f.write(
             f"DATASET_LABEL\t{dataset_label}\n"
         )
-        f.write(
-            f"COLOR\t{color}\n"
-        )
+        f.write("COLOR\t#000000\n")
         f.write("DASHED_LINES\t0\n")
+
+        # legend
+        f.write(
+            f"LEGEND_TITLE\t{dataset_label}\n"
+        )
+        f.write(
+            f"LEGEND_SHAPES\t{UP_SYMBOL}\t{DOWN_SYMBOL}\n"
+        )
+        f.write(
+            f"LEGEND_COLORS\t{UP_COLOR}\t{DOWN_COLOR}\n"
+        )
+        f.write(
+            "LEGEND_LABELS\tUp-regulated\tDown-regulated\n"
+        )
 
         f.write("\nDATA\n")
 
-        for tree_id in mapped_df["tree_id"]:
+        for _, row in mapped_df.iterrows():
+
+            tree_id = str(
+                row["tree_id"]
+            ).strip()
+
+            log2fc = pd.to_numeric(
+                row["log2FoldChange"],
+                errors="coerce"
+            )
+
+            if pd.isna(log2fc):
+                continue
+
+            if log2fc > 0:
+
+                symbol = UP_SYMBOL
+                color = UP_COLOR
+
+            elif log2fc < 0:
+
+                symbol = DOWN_SYMBOL
+                color = DOWN_COLOR
+
+            else:
+                continue
 
             f.write(
                 f"{tree_id}\t"
-                f"3\t"
-                f"{star_size}\t"
+                f"{symbol}\t"
+                f"{symbol_size}\t"
                 f"{color}\t"
                 f"1\t"
                 f"{external_position}\n"
@@ -405,18 +432,16 @@ def write_itol_stars(
 # 11. 生成两个 iTOL 文件
 # ============================================================
 
-write_itol_stars(
+write_itol_deg_symbols(
     deg23_tree,
     deg23_output,
-    dataset_label="DEG 23 vs C",
-    color="#E76F51"
+    dataset_label="DEG 23 vs C"
 )
 
-write_itol_stars(
+write_itol_deg_symbols(
     deg33_tree,
     deg33_output,
-    dataset_label="DEG 33 vs C",
-    color="#457B9D"
+    dataset_label="DEG 33 vs C"
 )
 
 
@@ -429,7 +454,9 @@ print(
     f"筛选条件：padj < {PADJ_CUTOFF}, "
     f"|log2FC| >= {LOG2FC_CUTOFF}"
 )
-print(f"五角星大小：{STAR_SIZE}")
+print(f"符号大小：{SYMBOL_SIZE}")
+print("上调：红色星星 (log2FoldChange > 0)")
+print("下调：蓝色三角 (log2FoldChange < 0)")
 
 print(f"\n23 vs C iTOL 文件：{deg23_output}")
 print(f"33 vs C iTOL 文件：{deg33_output}")
