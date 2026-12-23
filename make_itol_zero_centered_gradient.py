@@ -1,8 +1,46 @@
+import os
+import re
+from collections import defaultdict
+
 import pandas as pd
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
 from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
 import color_logchange
+
+
+# ============================================================
+# 统一生成 tree ID 重命名映射
+# ============================================================
+
+def build_rename_map(merged_df, tree_id_column="tree_id"):
+    pattern = re.compile(r"(XP_\d+\.\d+)_(\d+)-(\d+)$")
+    xp_groups = defaultdict(list)
+
+    tree_ids = (
+        merged_df[tree_id_column].dropna().astype(str).str.strip().unique()
+    )
+
+    for tree_id in tree_ids:
+        match = pattern.search(tree_id)
+        if match is None:
+            raise ValueError(f"Cannot parse tree ID: {tree_id}")
+        xp = match.group(1)
+        start = int(match.group(2))
+        end = int(match.group(3))
+        xp_groups[xp].append((tree_id, start, end))
+
+    rename_map = {}
+    for xp, entries in xp_groups.items():
+        entries_sorted = sorted(entries, key=lambda x: (x[1], x[2]))
+        if len(entries_sorted) == 1:
+            rename_map[entries_sorted[0][0]] = xp
+        else:
+            for i, (tree_id, start, end) in enumerate(entries_sorted):
+                new_id = f"{xp}_{chr(ord('a') + i)}"
+                rename_map[tree_id] = new_id
+                print(f"{tree_id} -> {new_id}")
+    return rename_map
 
 
 # ============================================================
@@ -73,6 +111,14 @@ merged = nacht_df.merge(
     on="xp",
     how="left"
 )
+
+# ============================================================
+# 1.4 统一生成新的 tree ID
+# ============================================================
+
+rename_map = build_rename_map(merged, tree_id_column="tree_id")
+merged["new_tree_id"] = merged["tree_id"].str.strip().map(rename_map)
+
 
 # ============================================================
 # 2. 原始数值范围
@@ -171,7 +217,7 @@ with open(
     for _, row in merged.iterrows():
 
         tree_id = str(
-            row["tree_id"]
+            row["new_tree_id"]
         ).strip()
 
         color = str(
@@ -278,9 +324,6 @@ print(f"{vmax:g} -> red")
 # ============================================================
 # 9. 从全刺胞动物 iTOL 注释文件中提取 merged 中对应的 tree_id
 # ============================================================
-
-import re
-from collections import defaultdict
 
 def extract_merged_entries_from_itol(
     annotation_file,
@@ -404,194 +447,28 @@ def extract_merged_entries_from_itol(
 def rename_and_write_nematostella_annotation(
     header_lines,
     matched_lines,
-    output_file
+    output_file,
+    rename_map
 ):
-    """
-    将匹配后的 Nematostella tree ID 简化为 XP ID。
-
-    如果同一个 XP 对应两个不同 NACHT region：
-        较小 start -> XP_a
-        较大 start -> XP_b
-
-    如果以后出现 >2 个相同 XP，也会自动继续：
-        _a, _b, _c ...
-    """
-
-    pattern = re.compile(
-        r"(XP_\d+\.\d+)_([0-9]+)-([0-9]+)$"
-    )
-
-    parsed_entries = []
-
-    # --------------------------------------------------------
-    # 先解析所有 matched tree ID
-    # --------------------------------------------------------
-
-    for fields in matched_lines:
-
-        original_id = fields[0].strip()
-
-        match = pattern.search(original_id)
-
-        if match is None:
-            print(
-                f"WARNING: cannot parse tree ID: "
-                f"{original_id}"
-            )
-            continue
-
-        xp = match.group(1)
-
-        start = int(
-            match.group(2)
-        )
-
-        end = int(
-            match.group(3)
-        )
-
-        parsed_entries.append(
-            {
-                "xp": xp,
-                "start": start,
-                "end": end,
-                "fields": fields
-            }
-        )
-
-
-    # --------------------------------------------------------
-    # 按 XP 分组
-    # --------------------------------------------------------
-
-    xp_groups = defaultdict(list)
-
-    for entry in parsed_entries:
-
-        xp_groups[
-            entry["xp"]
-        ].append(
-            entry
-        )
-
-
-    # --------------------------------------------------------
-    # 给重复 XP 分配 _a / _b
-    # --------------------------------------------------------
-
-    rename_map = {}
-
-    for xp, entries in xp_groups.items():
-
-        # 按 NACHT region 从小到大
-        entries_sorted = sorted(
-            entries,
-            key=lambda x: (
-                x["start"],
-                x["end"]
-            )
-        )
-
-        # 只有一个 NACHT region
-        if len(entries_sorted) == 1:
-
-            entry = entries_sorted[0]
-
-            original_id = (
-                entry["fields"][0]
-                .strip()
-            )
-
-            rename_map[
-                original_id
-            ] = xp
-
-        # 同一 XP 有多个 NACHT region
-        else:
-
-            for i, entry in enumerate(
-                entries_sorted
-            ):
-
-                suffix = chr(
-                    ord("a") + i
-                )
-
-                new_id = (
-                    f"{xp}_{suffix}"
-                )
-
-                original_id = (
-                    entry["fields"][0]
-                    .strip()
-                )
-
-                rename_map[
-                    original_id
-                ] = new_id
-
-                print(
-                    original_id,
-                    "->",
-                    new_id
-                )
-
-
-    # --------------------------------------------------------
-    # 写新的 iTOL 文件
-    # --------------------------------------------------------
-
-    with open(
-        output_file,
-        "w",
-        encoding="utf-8"
-    ) as f:
-
-        # 原 header 完全保留
+    """使用统一的命名映射输出注释文件。"""
+    with open(output_file, "w", encoding="utf-8") as f:
         for line in header_lines:
-            f.write(
-                line + "\n"
-            )
+            f.write(line + "\n")
 
-        # 写新的 DATA
         for fields in matched_lines:
-
-            original_id = (
-                fields[0]
-                .strip()
-            )
-
+            original_id = fields[0].strip()
             if original_id not in rename_map:
                 continue
+            fields_new = fields.copy()
+            fields_new[0] = rename_map[original_id]
+            f.write("\t".join(fields_new) + "\n")
 
-            fields_new = (
-                fields.copy()
-            )
-
-            fields_new[0] = (
-                rename_map[
-                    original_id
-                ]
-            )
-
-            f.write(
-                "\t".join(
-                    fields_new
-                )
-                + "\n"
-            )
-
-    print(
-        f"Created: {output_file}"
-    )
-
-    return rename_map
+    print(f"Created: {output_file}")
 
 
 # ============================================================
 # 11. 使用
 # ============================================================
-import os
 ANNOTATION_FILES = [f for f in os.listdir(
     "itol_top_merged_Nterminal_domain_replaceNA_rings/"
 ) if f.endswith(".txt") and not f.endswith("_fadded.txt")]
@@ -605,10 +482,11 @@ for ANNOTATION_FILE in ANNOTATION_FILES:
         )
     )
     NEW_ANNOTATION_FILE=os.path.join(f"{os.path.splitext(ANNOTATION_FILE)[0]}_Nematostella_only.txt")
-    rename_map = (
+    (
         rename_and_write_nematostella_annotation(
             header_lines=header_lines,
             matched_lines=matched_lines,
-            output_file=NEW_ANNOTATION_FILE
+            output_file=NEW_ANNOTATION_FILE,
+            rename_map=rename_map
         )
     )
